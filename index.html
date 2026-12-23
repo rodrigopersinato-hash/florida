@@ -45,8 +45,9 @@ const derivar=async(s,m)=>{const k=await crypto.subtle.importKey('raw',new TextE
 const abrir=async(chave,buf)=>{const k=await crypto.subtle.importKey('raw',un(chave),'AES-GCM',false,['decrypt']);return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(0,12)},k,buf.slice(12)))};
 const mostrar=h=>{document.open();document.write(h);document.close()};
 // abre a cópia guardada na hora e procura versão nova por trás
-const atualizar=async(chave,meta)=>{try{const n=await naRede();if(n.bin===meta.bin)return;const b=await baixar(n);await abrir(chave,b);await guardar(n,b);
- const t=document.createElement('button');t.textContent='Roteiro atualizado. Abrir';t.style.cssText='position:fixed;z-index:99;left:50%;transform:translateX(-50%);top:calc(68px + env(safe-area-inset-top,0px));height:48px;padding:0 24px;border:0;border-radius:24px;background:#ffd978;color:#0b1748;font:600 16px -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px #0006';t.onclick=()=>location.reload();document.body.appendChild(t)}catch(e){}};
+const atualizar=async(chave,meta)=>{try{const n=await naRede();if(n.bin===meta.bin)return;const b=await baixar(n);let nova=false;try{await abrir(chave,b)}catch(e){const d=[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('');if(n.bin!=='app-'+d.slice(0,12)+'.bin')return;nova=true}
+ if(!nova)await guardar(n,b);
+ const t=document.createElement('button');t.textContent=nova?'A senha mudou. Entrar':'Roteiro atualizado. Abrir';t.style.cssText='position:fixed;z-index:99;left:50%;transform:translateX(-50%);top:calc(68px + env(safe-area-inset-top,0px));height:48px;padding:0 24px;border:0;border-radius:24px;background:#ffd978;color:#0b1748;font:600 16px -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px #0006';t.onclick=async()=>{if(nova){await guardar(n,b);LS.removeItem(KEY)}location.reload()};document.body.appendChild(t)}catch(e){}};
 let atual=null;
 const pegar=async()=>{if(atual)return atual;const g=await guardado();if(g)return atual=g;const meta=await naRede();return atual={meta,buf:await baixar(meta)}};
 const inicio=async()=>{const chave=LS.getItem(KEY);
