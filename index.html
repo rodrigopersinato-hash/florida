@@ -42,31 +42,58 @@ const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().re
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 const naRede=async()=>{const r=await fetch('app.json',{cache:'no-store'});if(!r.ok)throw Error('rede');return r.json()};
 const guardado=async()=>{try{const c=await caches.open(CACHE),m=await c.match('app.json');if(!m)return null;const meta=await m.json(),b=await c.match(meta.bin);return b?{meta,buf:await b.arrayBuffer()}:null}catch(e){return null}};
-const baixar=async m=>{const r=await fetch(m.bin);if(!r.ok)throw Error('rede');return r.arrayBuffer()};
-const guardar=async(m,buf)=>{try{const c=await caches.open(CACHE);await c.put(m.bin,new Response(buf));await c.put('app.json',new Response(JSON.stringify(m)));for(const k of await c.keys())if(!k.url.endsWith('/app.json')&&!k.url.endsWith('/'+m.bin))await c.delete(k);navigator.storage?.persist?.()}catch(e){}};
+// baixa em pedaços guardados no aparelho: se a internet cair ou o app fechar, continua de onde parou
+const espera=t=>new Promise(r=>setTimeout(r,t)),PED=1<<18,PARTES='florida-partes';
+const sha=async b=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('');
+const inteiro=async m=>{const r=await fetch(m.bin,{cache:'no-store'});if(!r.ok)throw Error('rede');return r.arrayBuffer()};
+const baixar=async(m,diz=()=>{})=>{if(!m.tam)return inteiro(m);
+ let c=null;try{c=await caches.open(PARTES);for(const k of await c.keys())if(!k.url.includes('/'+m.bin+'?'))await c.delete(k)}catch(e){}
+ const n=Math.ceil(m.tam/PED),ps=Array(n),tam=i=>Math.min(PED,m.tam-i*PED);let feito=0,prox=0;const conta=()=>diz(Math.floor(feito/n*100));
+ if(c)for(let i=0;i<n;i++){const g=await c.match(m.bin+'?'+i);if(g){const b=await g.arrayBuffer();if(b.byteLength===tam(i)){ps[i]=b;feito++}}}conta();
+ const um=async i=>{for(let t=0;;t++){const ab=new AbortController(),rel=setTimeout(()=>ab.abort(),45e3);
+  try{const r=await fetch(m.bin,{cache:'no-store',signal:ab.signal,headers:{Range:'bytes='+i*PED+'-'+(i*PED+tam(i)-1)}});if(r.status!==206)throw Error(r.status===200?'todo':'rede');
+   const b=await r.arrayBuffer();if(b.byteLength!==tam(i))throw Error('rede');ps[i]=b;feito++;conta();if(c)try{await c.put(m.bin+'?'+i,new Response(b))}catch(e){}return}
+  catch(e){ab.abort();if(e.message==='todo'||t>3)throw e;await espera(1500*(t+1))}finally{clearTimeout(rel)}}};
+ const fila=async()=>{while(prox<n){const i=prox++;if(!ps[i])await um(i)}};
+ try{await Promise.all([fila(),fila(),fila()])}catch(e){if(e.message==='todo')return inteiro(m);throw e}
+ const o=new Uint8Array(m.tam);ps.forEach((b,i)=>o.set(new Uint8Array(b),i*PED));
+ if(m.bin!=='app-'+(await sha(o)).slice(0,12)+'.bin'){caches.delete(PARTES);throw Error('rede')}return o.buffer};
+const guardar=async(m,buf)=>{try{const c=await caches.open(CACHE);await c.put(m.bin,new Response(buf));await c.put('app.json',new Response(JSON.stringify(m)));for(const k of await c.keys())if(!k.url.endsWith('/app.json')&&!k.url.endsWith('/'+m.bin))await c.delete(k);caches.delete(PARTES);navigator.storage?.persist?.();return true}catch(e){return false}};
 const derivar=async(s,m)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(norm(s)),'PBKDF2',false,['deriveBits']);return b64(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:un(m.salt),iterations:m.iter},k,256)))};
 const abrir=async(chave,buf)=>{const k=await crypto.subtle.importKey('raw',un(chave),'AES-GCM',false,['decrypt']);return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(0,12)},k,buf.slice(12)))};
 // no navegador (sem ser pelo ícone) o convite para instalar continua à mão, no alto da página, e rola junto com ela
 const convite=()=>{const t=document.createElement('button');t.id='por-na-tela';t.textContent='Instalar no iPhone';t.style.cssText='position:absolute;z-index:98;left:50%;transform:translateX(-50%);top:calc(68px + env(safe-area-inset-top,0px));height:48px;padding:0 24px;border:0;border-radius:24px;background:#ffd978;color:#0b1748;font:600 16px -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px #0006';t.onclick=()=>{location.href='./?instalar'};document.body.appendChild(t)};
 const mostrar=h=>{document.open();document.write(h);document.close();if(ios&&!app)convite()};
-// abre a cópia guardada na hora e procura versão nova por trás
-const atualizar=async(chave,meta)=>{try{const n=await naRede();if(n.bin===meta.bin)return;const b=await baixar(n);let nova=false;try{await abrir(chave,b)}catch(e){const d=[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('');if(n.bin!=='app-'+d.slice(0,12)+'.bin')return;nova=true}
- if(!nova)await guardar(n,b);
- const t=document.createElement('button');t.textContent=nova?'A senha mudou. Entrar':'Roteiro atualizado. Abrir';t.style.cssText='position:fixed;z-index:99;left:50%;transform:translateX(-50%);top:calc(68px + env(safe-area-inset-top,0px));height:48px;padding:0 24px;border:0;border-radius:24px;background:#ffd978;color:#0b1748;font:600 16px -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px #0006';document.getElementById('por-na-tela')?.remove();t.onclick=async()=>{if(nova){await guardar(n,b);LS.removeItem(KEY)}location.reload()};document.body.appendChild(t)}catch(e){}};
+// abre a cópia guardada na hora e procura versão nova por trás: ao abrir, ao voltar para o app, quando a internet volta e a cada 5 min
+const atualizar=(chave,meta)=>{let indo=false,pronta=null,mexeu=Date.now(),aviso=null;
+ const EST='position:fixed;z-index:99;left:50%;transform:translateX(-50%);top:calc(68px + env(safe-area-inset-top,0px));height:48px;padding:0 24px;border:0;border-radius:24px;background:#ffd978;color:#0b1748;font:600 16px -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 8px 30px #0006';
+ const diz=(t,f)=>{if(!t){aviso?.remove();aviso=null;return}if(!aviso){aviso=document.createElement('button');aviso.id='nova';aviso.style.cssText=EST;document.getElementById('por-na-tela')?.remove();document.body.appendChild(aviso)}aviso.textContent=t;aviso.onclick=f||null;aviso.style.pointerEvents=f?'auto':'none'};
+ const livre=()=>!document.hidden&&(document.getElementById('modal')?.hidden??true)&&/^(pn-0)?$/.test(document.querySelector('[name=pn]:checked')?.id||'')&&Date.now()-mexeu>8000;
+ // versão nova já guardada: abre sozinha, nunca com um código ou painel aberto nem com alguém mexendo
+ const troca=()=>{if(pronta==='abrir'&&livre())location.reload()};
+ const ver=async()=>{if(indo||pronta||document.hidden)return;indo=true;try{const n=await naRede();if(n.bin===meta.bin)return;
+  const b=await baixar(n,p=>diz('Baixando versão nova: '+p+'%'));let nova=false;try{await abrir(chave,b)}catch(e){nova=true}
+  if(nova){pronta='senha';diz('A senha mudou. Entrar',async()=>{await guardar(n,b);LS.removeItem(KEY);location.reload()});return}
+  if(!await guardar(n,b)){diz('');return}
+  pronta='abrir';diz('Roteiro atualizado. Abrir',()=>location.reload())}catch(e){diz('')}finally{indo=false}};
+ for(const t of ['touchstart','pointerdown','scroll'])document.addEventListener(t,()=>{mexeu=Date.now()},{passive:true,capture:true});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){mexeu=0;pronta?troca():ver()}});addEventListener('online',ver);addEventListener('pageshow',ver);
+ setInterval(ver,3e5);setInterval(troca,2000);ver()};
 let atual=null;
-const pegar=async()=>{if(atual)return atual;const g=await guardado();if(g)return atual=g;const meta=await naRede();return atual={meta,buf:await baixar(meta)}};
+const pegar=async()=>{if(atual)return atual;const g=await guardado();if(g)return atual=g;const meta=await naRede();return atual={meta,buf:await baixar(meta,p=>{if($('ok').disabled)$('msg').textContent='Baixando: '+p+'%'})}};
+let pegando=null;const pega1=()=>pegando||=pegar().finally(()=>{pegando=null}),pre=()=>pega1().catch(()=>{});
 const inicio=async()=>{const chave=LS.getItem(KEY);$('por').hidden=!ios||app;
  if(!/Safari\//.test(navigator.userAgent)||/CriOS|FxiOS|EdgiOS|GSA|OPT\//.test(navigator.userAgent))$('tit').textContent='Abra este link no Safari';
  if(ios&&!app&&/[?&]instalar/.test(location.search)){history.replaceState(null,'','./');if(chave)$('aqui').textContent='Voltar ao roteiro';show('instalar');return}
  if(chave){const g=await guardado();if(g){try{const h=await abrir(chave,g.buf);mostrar(h);atualizar(chave,g.meta);return}catch(e){}}
   try{const meta=await naRede(),buf=await baixar(meta);let h;try{h=await abrir(chave,buf)}catch(e){atual={meta,buf};LS.removeItem(KEY);show('entrar');return}await guardar(meta,buf);mostrar(h);return}catch(e){show('falha');return}}
  if(ios&&!app){show('instalar');return}
- show('entrar');pegar().catch(()=>{})};
+ show('entrar');pre()};
 $('por').onclick=()=>show('instalar');
 $('copiar').onclick=async()=>{const u=location.origin+location.pathname;try{await navigator.clipboard.writeText(u);$('copiar').textContent='Link copiado'}catch(e){prompt('Copie o link',u)}};
-$('aqui').onclick=()=>{if(LS.getItem(KEY)){location.reload();return}show('entrar');pegar().catch(()=>{})};$('denovo').onclick=()=>location.reload();
+$('aqui').onclick=()=>{if(LS.getItem(KEY)){location.reload();return}show('entrar');pre()};$('denovo').onclick=()=>location.reload();
 $('entrar').onsubmit=async e=>{e.preventDefault();const s=$('senha').value;if(!norm(s))return;$('ok').disabled=true;$('msg').textContent='Abrindo…';let a;
- try{a=await pegar()}catch(x){$('msg').textContent='Sem internet. Tente de novo.';$('ok').disabled=false;return}
+ try{a=await pega1()}catch(x){$('msg').textContent='Sem internet. Tente de novo.';$('ok').disabled=false;return}
  try{const k=await derivar(s,a.meta),h=await abrir(k,a.buf);LS.setItem(KEY,k);await guardar(a.meta,a.buf);mostrar(h)}catch(x){$('msg').textContent='Senha errada. Confira e tente de novo.';$('ok').disabled=false}};
 inicio()})();
 </script></body></html>
